@@ -883,11 +883,19 @@ async function scanHosts(addrs){
   return found;
 }
 
+// O nome do host vem da rede (/api/info de qualquer aparelho na sub-rede): monta
+// os botões com textContent, nunca concatenando HTML. Um aparelho respondendo
+// host="<img onerror=...>" executava script na origem do cliente.
 function showHostChoices(found){
-  const html=found.map(h=>'<button class="btn" style="margin:6px 8px 0 0; width:auto; padding:8px 12px" data-host="'+h.addr+'">'+h.info.host+'</button>').join('');
-  document.getElementById('hostInfo').innerHTML='hosts encontrados: '+html;
-  document.querySelectorAll('[data-host]').forEach(btn=>{
-    btn.onclick=()=>bindHost(btn.dataset.host, found.find(h=>h.addr===btn.dataset.host).info);
+  const box=document.getElementById('hostInfo');
+  box.textContent='hosts encontrados: ';
+  found.forEach(h=>{
+    const btn=document.createElement('button');
+    btn.className='btn';
+    btn.style.cssText='margin:6px 8px 0 0; width:auto; padding:8px 12px';
+    btn.textContent=String(h.info.host||h.addr);
+    btn.onclick=()=>bindHost(h.addr, h.info);
+    box.appendChild(btn);
   });
 }
 
@@ -2343,8 +2351,17 @@ function runNetworkTest(){
       .then(function(rec){ return {mbps: mbps, rec: rec}; });
   }).then(function(out){
     var p = out.rec.preset;
-    box.innerHTML = 'Link medido: <b>' + out.mbps.toFixed(0) + ' Mbps</b>'
-      + ' · sugerido: <b>' + p.label + '</b> (' + Math.round(p.bitrate/1000) + ' Mbps)';
+    // Montado com nós de texto: o rótulo do preset vem do host vinculado.
+    box.textContent = '';
+    box.appendChild(document.createTextNode('Link medido: '));
+    var measured = document.createElement('b');
+    measured.textContent = out.mbps.toFixed(0) + ' Mbps';
+    box.appendChild(measured);
+    box.appendChild(document.createTextNode(' · sugerido: '));
+    var suggested = document.createElement('b');
+    suggested.textContent = String(p.label);
+    box.appendChild(suggested);
+    box.appendChild(document.createTextNode(' (' + Math.round(p.bitrate/1000) + ' Mbps)'));
     // Aplica a sugestão no seletor, mas NÃO envia sozinho: a decisão final é
     // do usuário, que pode preferir mais qualidade e aceitar o risco.
     document.getElementById('presetSel').value = p.id;

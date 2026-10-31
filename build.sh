@@ -1,21 +1,15 @@
 #!/usr/bin/env bash
-# Build offline (usa vendor/).
+# Build offline (usa vendor/). No Windows prefira scripts/build.ps1, que também
+# valida o cliente, roda os testes e regenera os metadados do executável.
 #
-# Por padrão CGO_ENABLED=0 -> compila com o stub de input (noop_other.go):
-# o VÍDEO funciona normalmente, mas a injeção de gamepad fica desativada.
+# CGO_ENABLED=0 é o build padrão e completo: o gamepad virtual (ViGEm) é
+# carregado em runtime via ViGEmClient.dll, sem cgo. O rsrc_windows_amd64.syso
+# versionado em cmd/host embute VERSIONINFO, manifest e ícone automaticamente.
 #
-# Para o build COM input real de controle (ViGEm), são necessários DOIS itens:
-#   1. CGO_ENABLED=1 e um toolchain C (ex.: gcc do MSYS2/mingw-w64 no Windows).
-#   2. O SDK do ViGEmClient presente em internal/input/vigem/:
-#        internal/input/vigem/include/ViGEm/Client.h
-#        internal/input/vigem/lib/ViGEmClient.lib   (ou .a)
-#      e o driver ViGEmBus instalado: https://github.com/ViGEm/ViGEmBus/releases
-#
-# Build SOMENTE-VÍDEO (multiplataforma):
-#   GOOS=windows GOARCH=amd64 go build -mod=vendor -o tether-host.exe ./cmd/host
-#
-# Build COM input (no Windows, com o SDK ViGEm em internal/input/vigem/):
-#   CGO_ENABLED=1 go build -mod=vendor -o tether-host.exe ./cmd/host
-set -e
-go build -mod=vendor -o tether-host ./cmd/host
-echo "OK -> ./tether-host (input desativado se CGO_ENABLED=0)"
+#   GOOS=windows GOARCH=amd64 ./build.sh
+set -euo pipefail
+version="$(git describe --tags --always 2>/dev/null || echo dev)"
+out="tether-host"
+[ "${GOOS:-$(go env GOOS)}" = "windows" ] && out="tether-host.exe"
+CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags "-X main.version=${version#v}" -o "$out" ./cmd/host
+echo "OK -> ./$out (${version})"

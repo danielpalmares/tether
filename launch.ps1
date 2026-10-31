@@ -167,20 +167,42 @@ function Check-GPU {
 }
 
 # --- Binário do host -----------------------------------------------------------
+# O Windows Defender já pôs o tether-host.exe em quarentena como falso positivo
+# (Trojan:Win32/Bearfoos.A!ml: captura de tela + injeção de input + servidor de
+# rede é o perfil de um RAT para a heurística). O sintoma é o exe "sumir" sem
+# explicação; aqui o launcher explica e mostra como resolver.
+function Show-DefenderQuarantine {
+  try {
+    $hits = Get-MpThreatDetection -ErrorAction Stop |
+            Where-Object { ($_.Resources -join ' ') -match 'tether-host' } |
+            Sort-Object InitialDetectionTime -Descending | Select-Object -First 1
+  } catch { return }
+  if (-not $hits) { return }
+  Write-Warn2 "o Windows Defender removeu o tether-host.exe em $($hits.InitialDetectionTime) (falso positivo)."
+  Write-Warn2 'em um PowerShell como Administrador, libere a pasta e rode o launcher de novo:'
+  Write-Host  "      Add-MpPreference -ExclusionPath '$root'" -ForegroundColor White
+}
+
 function Ensure-Binary {
   Write-Step 'binário do host'
   $exe = Join-Path $root 'tether-host.exe'
   if (Test-Path $exe) { Write-Ok 'tether-host.exe presente'; return $exe }
+  Show-DefenderQuarantine
   Write-Warn2 'tether-host.exe ausente — compilando (precisa de Go)...'
   if (-not (Test-Command 'go')) {
     Write-Err2 'Go não encontrado. Instale o Go ou copie um tether-host.exe pré-compilado.'
     return $null
   }
   Push-Location $root
-  try { & go build -o tether-host.exe ./cmd/host; Write-Ok 'compilado' }
+  try {
+    # -trimpath: build reprodutível, sem caminhos da máquina no binário.
+    & go build -mod=vendor -trimpath -o tether-host.exe ./cmd/host
+    if ($LASTEXITCODE -eq 0) { Write-Ok 'compilado' }
+  }
   finally { Pop-Location }
   if (Test-Path $exe) { return $exe }
   Write-Err2 'falha na compilação.'
+  Show-DefenderQuarantine
   return $null
 }
 
