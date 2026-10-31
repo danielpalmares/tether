@@ -2,8 +2,8 @@ package signaling
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -21,15 +21,12 @@ import (
 // resolução com bitrate recomendado, perfis de latência, monitores realmente
 // capturáveis e o encoder detectado.
 func (s *Server) HandleOptions(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-
 	if r.URL.Query().Get("refresh") == "1" {
 		capture.InvalidateDisplays()
 	}
 
 	codec := config.DetectCodec()
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"presets":  config.Presets,
 		"latency":  config.LatencyProfiles(),
 		"displays": capture.Displays(),
@@ -43,15 +40,12 @@ func (s *Server) HandleOptions(w http.ResponseWriter, r *http.Request) {
 // HandleStats devolve a saúde do host durante o stream: estado da GPU e o
 // diagnóstico de por que a imagem pode estar travando.
 func (s *Server) HandleStats(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-
 	s.mu.Lock()
 	streaming := s.active != nil
 	cfg := s.cfg
 	s.mu.Unlock()
 
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"streaming": streaming,
 		"gpu":       gpu.Query(),
 		"config":    cfg,
@@ -92,7 +86,6 @@ func (s *Server) HandleBandwidth(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Content-Length", strconv.Itoa(size))
 
 	// Buffer aleatório reutilizado: gerar 4MB de aleatoriedade por request
@@ -119,7 +112,6 @@ func (s *Server) HandleBandwidth(w http.ResponseWriter, r *http.Request) {
 // HandleBandwidthUp mede o sentido cliente->host (relevante para o canal de
 // input e para o RTCP de volta). Apenas drena o corpo e reporta o tempo.
 func (s *Server) HandleBandwidthUp(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if r.Method != http.MethodPost {
 		http.Error(w, "método não permitido", http.StatusMethodNotAllowed)
 		return
@@ -129,8 +121,7 @@ func (s *Server) HandleBandwidthUp(w http.ResponseWriter, r *http.Request) {
 	n, _ := io.Copy(io.Discard, http.MaxBytesReader(w, r.Body, maxBandwidthBytes))
 	elapsed := time.Since(start)
 
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"bytes":      n,
 		"millis":     elapsed.Milliseconds(),
 		"mbpsUpload": mbps(n, elapsed),
@@ -147,17 +138,16 @@ func mbps(bytes int64, d time.Duration) float64 {
 // HandleRecommend converte uma banda medida (Mbps, enviada pelo cliente) no
 // preset que o link sustenta com folga.
 func (s *Server) HandleRecommend(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-
-	measured, _ := strconv.ParseFloat(r.URL.Query().Get("mbps"), 64)
-	if measured <= 0 {
-		http.Error(w, "parâmetro mbps obrigatório", http.StatusBadRequest)
+	measured, err := strconv.ParseFloat(r.URL.Query().Get("mbps"), 64)
+	// ParseFloat aceita "NaN" e "Inf": NaN passava pelo "<= 0" e quebrava o
+	// encoder JSON da resposta (json não serializa NaN).
+	if err != nil || math.IsNaN(measured) || math.IsInf(measured, 0) || measured <= 0 {
+		http.Error(w, "parâmetro mbps obrigatório (número positivo)", http.StatusBadRequest)
 		return
 	}
 
 	p := config.RecommendPreset(measured)
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	writeJSON(w, map[string]any{
 		"measuredMbps": measured,
 		"preset":       p,
 	})
