@@ -1,0 +1,17 @@
+# Normaliza finais de linha. Go e o front ficam em LF (gofmt rejeita CRLF);
+# scripts PowerShell ficam em CRLF para abrir certo no Windows PowerShell 5.1.
+* text=auto
+*.go text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.webmanifest text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+
+*.png binary
+*.syso binary
+*.exe binary
+*.dll binary
