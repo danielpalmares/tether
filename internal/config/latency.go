@@ -109,4 +109,3 @@ func LatencyProfiles() []map[string]any {
 	}
 	return out
 }
-

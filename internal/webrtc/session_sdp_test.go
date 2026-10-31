@@ -147,7 +147,7 @@ func TestAnswerOmitsVideoNackWhenDisabled(t *testing.T) {
 	if !strings.Contains(answer.SDP, playoutDelayExtensionURI) {
 		t.Errorf("answer SDP não negocia playout-delay")
 	}
-	if sess.audioOn {
+	if sess.audioOn.Load() {
 		t.Errorf("sessão marcou áudio ativo sem m=audio na offer")
 	}
 }

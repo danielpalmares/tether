@@ -171,15 +171,13 @@ func (w *wasapiLoopback) runCapture(ready chan<- wasapiReady) error {
 }
 
 func activateAudioClient(device *wca.IMMDevice, audioClient **wca.IAudioClient) error {
-	hr, _, _ := syscall.Syscall6(
+	hr, _, _ := syscall.SyscallN(
 		device.VTable().Activate,
-		5,
 		uintptr(unsafe.Pointer(device)),
 		uintptr(unsafe.Pointer(wca.IID_IAudioClient)),
 		uintptr(wca.CLSCTX_ALL),
 		0,
 		uintptr(unsafe.Pointer(audioClient)),
-		0,
 	)
 	if hr != 0 {
 		return ole.NewError(hr)
