@@ -1,7 +1,7 @@
 #requires -version 5.1
 <#
 .SYNOPSIS
-  Instalador do Tether (host) — baixa o release do GitHub e instala tudo.
+  Instalador do Tether (host) - baixa o release do GitHub e instala tudo.
 
 .DESCRIPTION
   Feito para rodar com um único comando no PowerShell do usuário final:
@@ -127,7 +127,7 @@ function Ensure-ViGEm {
     Warn 'instalando ViGEmBus (UAC)...'
     Start-Process -FilePath $inst.FullName -ArgumentList '/qn' -Verb RunAs -Wait
     Ok 'ViGEmBus instalado'
-  } catch { Warn "instalação cancelada — vídeo segue funcionando." }
+  } catch { Warn "instalação cancelada - vídeo segue funcionando." }
 }
 
 # --- atalhos -------------------------------------------------------------------

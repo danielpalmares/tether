@@ -1,4 +1,4 @@
-#requires -version 5.1
+﻿#requires -version 5.1
 <#
 .SYNOPSIS
   Launcher do host Tether: valida e instala as dependências do sistema, depois

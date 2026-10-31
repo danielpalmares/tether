@@ -1,4 +1,4 @@
-#requires -version 5.1
+﻿#requires -version 5.1
 <#
 .SYNOPSIS
   Build de release do tether-host.exe (reprodutível, com metadados do Windows).
