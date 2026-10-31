@@ -12,8 +12,6 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
-
-	"golang.org/x/sys/windows"
 )
 
 const (
@@ -51,7 +49,34 @@ const (
 	xY         = 0x8000
 )
 
-var vigemDLL = syscall.NewLazyDLL("vigemclient.dll")
+// A DLL é carregada uma vez por processo, pelo CAMINHO ABSOLUTO encontrado em
+// locateViGEmDLL. Antes o host chamava SetDllDirectory (efeito global no
+// processo) e procurava a DLL também no diretório corrente: rodar o exe a partir
+// de uma pasta com um ViGEmClient.dll plantado (Downloads, por exemplo)
+// carregava código arbitrário com os privilégios do host.
+var (
+	vigemOnce    sync.Once
+	vigemLoad    vigemProcs
+	vigemPath    string
+	vigemLoadErr error
+)
+
+func loadViGEm() (vigemProcs, string, error) {
+	vigemOnce.Do(func() {
+		path := locateViGEmDLL()
+		if path == "" {
+			vigemLoadErr = fmt.Errorf("ViGEmClient.dll não encontrada (coloque a DLL ao lado do executável ou defina TETHER_VIGEM_DLL)")
+			return
+		}
+		procs := newViGEmProcs(syscall.NewLazyDLL(path))
+		if err := procs.find(); err != nil {
+			vigemLoadErr = fmt.Errorf("ViGEmClient.dll em %s não carregou: %w", path, err)
+			return
+		}
+		vigemLoad, vigemPath = procs, path
+	})
+	return vigemLoad, vigemPath, vigemLoadErr
+}
 
 type vigemProcs struct {
 	alloc             *syscall.LazyProc
@@ -86,16 +111,9 @@ type xusbReport struct {
 }
 
 func newViGEmDynamicInjector() (Injector, error) {
-	dllPath, dllDir := locateViGEmDLL()
-	if dllDir != "" {
-		if err := windows.SetDllDirectory(dllDir); err != nil {
-			return nil, fmt.Errorf("SetDllDirectory(%s): %w", dllDir, err)
-		}
-	}
-
-	procs := newViGEmProcs()
-	if err := procs.find(); err != nil {
-		return nil, fmt.Errorf("ViGEmClient.dll não encontrada/carregável (defina TETHER_VIGEM_DLL ou coloque a DLL ao lado do executável): %w", err)
+	procs, dllPath, err := loadViGEm()
+	if err != nil {
+		return nil, err
 	}
 
 	client, err := procs.callPtr(procs.alloc)
@@ -147,27 +165,23 @@ func newViGEmDynamicInjector() (Injector, error) {
 
 	cleanupClient = false
 	cleanupTarget = false
-	if dllPath != "" {
-		log.Printf("[input] injector ViGEm ativo (Xbox 360 virtual; DLL=%s)", dllPath)
-	} else {
-		log.Println("[input] injector ViGEm ativo (Xbox 360 virtual)")
-	}
+	log.Printf("[input] injector ViGEm ativo (Xbox 360 virtual; DLL=%s)", dllPath)
 	return v, nil
 }
 
-func newViGEmProcs() vigemProcs {
+func newViGEmProcs(dll *syscall.LazyDLL) vigemProcs {
 	return vigemProcs{
-		alloc:             vigemDLL.NewProc("vigem_alloc"),
-		free:              vigemDLL.NewProc("vigem_free"),
-		connect:           vigemDLL.NewProc("vigem_connect"),
-		disconnect:        vigemDLL.NewProc("vigem_disconnect"),
-		targetX360Alloc:   vigemDLL.NewProc("vigem_target_x360_alloc"),
-		targetFree:        vigemDLL.NewProc("vigem_target_free"),
-		targetAdd:         vigemDLL.NewProc("vigem_target_add"),
-		targetRemove:      vigemDLL.NewProc("vigem_target_remove"),
-		targetX360Update:  vigemDLL.NewProc("vigem_target_x360_update"),
-		targetIsAttached:  vigemDLL.NewProc("vigem_target_is_attached"),
-		targetX360UserIdx: vigemDLL.NewProc("vigem_target_x360_get_user_index"),
+		alloc:             dll.NewProc("vigem_alloc"),
+		free:              dll.NewProc("vigem_free"),
+		connect:           dll.NewProc("vigem_connect"),
+		disconnect:        dll.NewProc("vigem_disconnect"),
+		targetX360Alloc:   dll.NewProc("vigem_target_x360_alloc"),
+		targetFree:        dll.NewProc("vigem_target_free"),
+		targetAdd:         dll.NewProc("vigem_target_add"),
+		targetRemove:      dll.NewProc("vigem_target_remove"),
+		targetX360Update:  dll.NewProc("vigem_target_x360_update"),
+		targetIsAttached:  dll.NewProc("vigem_target_is_attached"),
+		targetX360UserIdx: dll.NewProc("vigem_target_x360_get_user_index"),
 	}
 }
 
@@ -290,23 +304,26 @@ func (v *vigemDynamicInjector) updateLocked() error {
 	return nil
 }
 
-func locateViGEmDLL() (dllPath, dllDir string) {
+// locateViGEmDLL devolve o caminho absoluto da primeira DLL encontrada, ou "".
+func locateViGEmDLL() string {
 	for _, candidate := range vigemDLLCandidates() {
-		if candidate == "" {
+		path, err := filepath.Abs(candidate)
+		if err != nil {
 			continue
 		}
-		path := candidate
-		info, err := os.Stat(path)
-		if err == nil && info.IsDir() {
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			path = filepath.Join(path, "ViGEmClient.dll")
 		}
-		if _, err := os.Stat(path); err == nil {
-			return path, filepath.Dir(path)
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path
 		}
 	}
-	return "", ""
+	return ""
 }
 
+// vigemDLLCandidates lista onde procurar, ancorado no executável e em pastas de
+// instalação — nunca no diretório corrente, que o usuário não controla de forma
+// consciente (atalho, terminal aberto em Downloads...).
 func vigemDLLCandidates() []string {
 	var candidates []string
 	addDir := func(dir string) {
@@ -326,17 +343,22 @@ func vigemDLLCandidates() []string {
 		addDir(env)
 	}
 	if exe, err := os.Executable(); err == nil {
-		addDir(filepath.Dir(exe))
+		dir := filepath.Dir(exe)
+		addDir(dir)
+		addDir(filepath.Join(dir, "bin"))
+		// Layout de desenvolvimento: exe compilado na raiz do repositório.
+		addDir(filepath.Join(dir, "internal", "input", "vigem", "bin"))
+		addDir(filepath.Join(dir, "internal", "input", "vigem", "bin", "x64"))
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		addDir(cwd)
-		addDir(filepath.Join(cwd, "bin"))
-		addDir(filepath.Join(cwd, "internal", "input", "vigem", "bin"))
-		addDir(filepath.Join(cwd, "internal", "input", "vigem", "bin", "x64"))
+	if local := os.Getenv("LOCALAPPDATA"); local != "" {
+		addDir(filepath.Join(local, "Tether", "bin"))
 	}
-	addDir(filepath.Join(os.Getenv("LOCALAPPDATA"), "Tether", "bin"))
-	addDir(filepath.Join(os.Getenv("ProgramFiles"), "Nefarius Software Solutions", "ViGEm Bus Driver"))
-	addDir(filepath.Join(os.Getenv("ProgramFiles(x86)"), "Nefarius Software Solutions", "ViGEm Bus Driver"))
+	if pf := os.Getenv("ProgramFiles"); pf != "" {
+		addDir(filepath.Join(pf, "Nefarius Software Solutions", "ViGEm Bus Driver"))
+	}
+	if pf := os.Getenv("ProgramFiles(x86)"); pf != "" {
+		addDir(filepath.Join(pf, "Nefarius Software Solutions", "ViGEm Bus Driver"))
+	}
 	return candidates
 }
 

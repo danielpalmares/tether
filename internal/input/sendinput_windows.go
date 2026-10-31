@@ -153,6 +153,9 @@ func sendWheel(deltaY float64) error {
 		wheel = -120
 	}
 	ev := inputEvent{Type: inputMouse}
+	// MouseData é DWORD, mas para MOUSEEVENTF_WHEEL o Windows o lê como valor com
+	// sinal: a conversão em complemento de dois é intencional (rolar para baixo
+	// = negativo).
 	*(*mouseInput)(unsafe.Pointer(&ev.Data[0])) = mouseInput{MouseData: uint32(wheel), Flags: mouseeventfWheel}
 	return sendInput([]inputEvent{ev})
 }
