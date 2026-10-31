@@ -228,24 +228,6 @@ func packetPacingPlan(frameDur time.Duration, packetCount int) (burst int, pause
 	return burst, pause
 }
 
-// packetPacingInterval calcula o espaçamento entre pacotes de um mesmo frame.
-//
-// Devolve 0 (envio imediato, sem custo) quando o frame é pequeno o bastante para
-// não formar rajada relevante — o caso comum em 1080p, onde a otimização não é
-// necessária e dormir por pacote só adicionaria overhead de scheduler.
-func packetPacingInterval(frameDur time.Duration, packetCount int) time.Duration {
-	if packetCount <= packetPacingMinPackets || frameDur <= 0 {
-		return 0
-	}
-	window := frameDur * paceWindowRatio / 100
-	interval := window / time.Duration(packetCount)
-	if interval < packetPacingMinInterval {
-		// Abaixo disto o sleep custa mais em scheduler do que ajuda na rede.
-		return 0
-	}
-	return interval
-}
-
 func rtpTimestampSamples(duration time.Duration, clockRate float64) uint32 {
 	if duration <= 0 || clockRate <= 0 {
 		return 0

@@ -66,23 +66,23 @@ func TestH264LowLatencyTuningByResolution(t *testing.T) {
 	// VBR o IDR deixou de ser um pico caro, então encurtar custa pouca banda.
 	// VBV segue dimensionado em milissegundos de bitrate.
 	fullHD := StreamConfig{Width: 1920, Height: 1080, FPS: 60, Bitrate: 8000}
-	if got := fullHD.H264GOPFrames(); got != 120 {
+	if got := fullHD.Tuning().GOPFrames; got != 120 {
 		t.Fatalf("1080p GOP = %d, want 120", got)
 	}
-	if got := fullHD.H264VBVBufferKbps(); got != 240 { // 8000 * 30 / 1000
+	if got := fullHD.Tuning().VBVBufferKb; got != 240 { // 8000 * 30 / 1000
 		t.Fatalf("1080p VBV = %d, want 240", got)
 	}
 
 	fourK := StreamConfig{Width: 3840, Height: 2160, FPS: 60, Bitrate: 42000}
-	if got := fourK.H264GOPFrames(); got != 120 {
+	if got := fourK.Tuning().GOPFrames; got != 120 {
 		t.Fatalf("4K GOP = %d, want 120", got)
 	}
-	if got := fourK.H264VBVBufferKbps(); got != 3150 { // 42000 * 75 / 1000
+	if got := fourK.Tuning().VBVBufferKb; got != 3150 { // 42000 * 75 / 1000
 		t.Fatalf("4K VBV = %d, want 3150", got)
 	}
 
 	twoK := StreamConfig{Width: 2560, Height: 1440, FPS: 60, Bitrate: 24000}
-	if got := twoK.H264VBVBufferKbps(); got != 1320 { // 24000 * 55 / 1000
+	if got := twoK.Tuning().VBVBufferKb; got != 1320 { // 24000 * 55 / 1000
 		t.Fatalf("2K VBV = %d, want 1320", got)
 	}
 }

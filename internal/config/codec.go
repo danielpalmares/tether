@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -9,21 +10,48 @@ import (
 	"tether/internal/ffmpeg"
 )
 
-// DetectCodec escolhe o encoder H.264 sozinho, testando o que o FFmpeg desta
-// máquina realmente oferece.
+// DetectCodec escolhe o encoder H.264 sozinho, testando o que ESTA máquina
+// consegue de fato codificar.
 //
 // Isso deixou de ser opção do painel de propósito: "h264_nvenc" vs "h264_x264"
 // não significa nada para quem só quer jogar na TV, e escolher errado resulta em
 // tela preta (NVENC sem placa NVIDIA) ou em CPU a 100% (libx264 num PC com
 // NVIDIA disponível). A máquina sabe responder isso melhor que o usuário.
 //
-// Ordem de preferência: encoders de GPU primeiro (não roubam CPU do jogo, que é
-// o ponto de um host de streaming), libx264 como último recurso universal.
+// Por que um encode de teste e não `ffmpeg -encoders`: o build "full" do
+// FFmpeg (gyan.dev, o que o launcher instala) LISTA h264_nvenc, h264_amf e
+// h264_qsv em qualquer PC, tenha ou não o hardware. A versão anterior lia essa
+// lista e escolhia NVENC num notebook AMD — exatamente a tela preta que a
+// detecção automática existia para evitar. Medido nesta máquina (RTX 3050): o
+// h264_amf aparece na lista mas falha ao abrir; o h264_nvenc codifica em ~300ms.
+//
+// Ordem: GPU NVIDIA primeiro (não rouba CPU do jogo, que é o ponto de um host
+// de streaming), libx264 como último recurso universal. AMF/QSV ficam de fora
+// até a captura ganhar flags próprias para eles (ver docs/PROJECT.md, roadmap).
 func DetectCodec() string {
 	codecDetectOnce.Do(func() {
-		detectedCodec = detectCodec()
+		if forced := forcedCodec(os.Getenv(EnvCodec)); forced != "" {
+			detectedCodec = forced
+			return
+		}
+		detectedCodec = detectCodec(probeEncoder)
 	})
 	return detectedCodec
+}
+
+// EnvCodec força o encoder sem sondar o hardware: "nvenc" ou "x264". Útil para
+// diagnosticar (comparar GPU vs CPU na mesma máquina) e para testes herméticos.
+const EnvCodec = "TETHER_CODEC"
+
+func forcedCodec(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "nvenc", CodecH264NVENC:
+		return CodecH264NVENC
+	case "x264", "libx264", "cpu", CodecH264X264:
+		return CodecH264X264
+	default:
+		return ""
+	}
 }
 
 var (
@@ -31,44 +59,39 @@ var (
 	detectedCodec   string
 )
 
-// candidatos em ordem de preferência.
+// codecCandidates em ordem de preferência. O último é o fallback incondicional.
 var codecCandidates = []string{
 	CodecH264NVENC, // NVIDIA
-	CodecH264AMF,   // AMD
-	CodecH264QSV,   // Intel QuickSync
 	CodecH264X264,  // CPU, sempre disponível
 }
 
-func detectCodec() string {
-	available := availableEncoders()
-	for _, c := range codecCandidates {
-		if available[ffmpegEncoderName(c)] {
+func detectCodec(probe func(encoder string) bool) string {
+	for _, c := range codecCandidates[:len(codecCandidates)-1] {
+		if probe(ffmpegEncoderName(c)) {
 			return c
 		}
 	}
-	// Sem informação utilizável: libx264 acompanha qualquer build de FFmpeg.
-	return CodecH264X264
+	return codecCandidates[len(codecCandidates)-1]
 }
 
-// availableEncoders lê a lista de encoders do FFmpeg uma única vez.
-func availableEncoders() map[string]bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+// probeTimeout cobre a inicialização do driver NVENC (~300ms medidos) com folga
+// para máquinas lentas, sem travar o boot se o FFmpeg pendurar.
+const probeTimeout = 8 * time.Second
+
+// probeEncoder codifica um único frame sintético com o encoder. Sucesso
+// significa que o hardware e o driver respondem, não só que o FFmpeg foi
+// compilado com suporte.
+func probeEncoder(encoder string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-
-	out, err := ffmpeg.Command(ctx, "-hide_banner", "-encoders").Output()
-	if err != nil {
-		return nil
-	}
-
-	found := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(line)
-		// formato: " V....D h264_nvenc  NVIDIA NVENC H.264 encoder"
-		if len(fields) >= 2 && strings.HasPrefix(fields[0], "V") {
-			found[fields[1]] = true
-		}
-	}
-	return found
+	err := ffmpeg.Command(ctx,
+		"-hide_banner", "-loglevel", "error",
+		"-f", "lavfi", "-i", "color=black:s=320x240:r=30",
+		"-frames:v", "1",
+		"-c:v", encoder,
+		"-f", "null", "-",
+	).Run()
+	return err == nil
 }
 
 // ffmpegEncoderName traduz o identificador interno no nome do encoder no FFmpeg.
@@ -87,10 +110,6 @@ func CodecLabel(codec string) string {
 	switch codec {
 	case CodecH264NVENC:
 		return "NVIDIA NVENC (GPU)"
-	case CodecH264AMF:
-		return "AMD AMF (GPU)"
-	case CodecH264QSV:
-		return "Intel QuickSync (GPU)"
 	case CodecH264X264:
 		return "CPU (libx264)"
 	default:

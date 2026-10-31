@@ -67,26 +67,6 @@ var Presets = []Preset{
 	},
 }
 
-// PresetFor devolve o preset que corresponde à resolução dada, se houver.
-func PresetFor(width, height int) (Preset, bool) {
-	for _, p := range Presets {
-		if p.Width == width && p.Height == height {
-			return p, true
-		}
-	}
-	return Preset{}, false
-}
-
-// PresetByID busca um preset pelo identificador.
-func PresetByID(id string) (Preset, bool) {
-	for _, p := range Presets {
-		if p.ID == id {
-			return p, true
-		}
-	}
-	return Preset{}, false
-}
-
 // RecommendPreset escolhe o preset mais alto que a banda medida sustenta.
 //
 // A margem existe porque o teste de rede mede o pico instantâneo, enquanto o

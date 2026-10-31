@@ -1,7 +1,5 @@
 package config
 
-import "time"
-
 // LatencyProfile controla o compromisso entre suavidade e atraso.
 //
 // É o equivalente ao "Streaming Quality / Latency" do Steam Link: o mesmo
@@ -112,11 +110,3 @@ func LatencyProfiles() []map[string]any {
 	return out
 }
 
-// PacerHold converte o percentual do perfil na duração concreta de espera.
-func (s LatencySettings) PacerHold(fps int) time.Duration {
-	if fps <= 0 {
-		fps = 60
-	}
-	frameDur := time.Second / time.Duration(fps)
-	return frameDur * time.Duration(s.PacerHoldPercent) / 100
-}

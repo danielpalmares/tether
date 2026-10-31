@@ -10,8 +10,6 @@ import (
 const (
 	CodecH264NVENC = "h264_nvenc"
 	CodecH264X264  = "h264_x264"
-	CodecH264AMF   = "h264_amf" // AMD
-	CodecH264QSV   = "h264_qsv" // Intel QuickSync
 
 	// CodecAuto pede a detecção automática (ver DetectCodec). É o valor padrão:
 	// a escolha do encoder saiu do painel porque não significa nada para o
@@ -32,13 +30,9 @@ type StreamConfig struct {
 	Latency LatencyProfile `json:"latency"`
 }
 
-// Default retorna uma config sensata para a LAN.
-//
-// Perfil padrão para TV browser: 1080p60 @ 8Mbps.
-//
-// Mantém Full HD para TV 4K, mas reduz o bitrate em relação a 12Mbps para aliviar
-// o decoder/browser da TV e diminuir bursts de pacotes em cenas complexas. O
-// ganho principal para input lag continua sendo preservar 60 frames/s.
+// Default retorna uma config sensata para a LAN: 1080p60 a 12 Mbps, o preset
+// "equilibrado". Medido: a 12 Mbps o 1080p não teve nenhum segundo com queda de
+// fps; a 24 Mbps, 9,5% (ver presets.go).
 func Default() StreamConfig {
 	return StreamConfig{
 		Width:   1920,
@@ -86,22 +80,6 @@ func (c StreamConfig) H264ProfileLevelID() string {
 	}
 }
 
-func (c StreamConfig) Is4K() bool {
-	c = c.Normalize()
-	return c.Width >= 3840 || c.Height >= 2160
-}
-
-// H264GOPFrames e H264VBVBufferKbps delegam ao Tuning() — fonte única de verdade
-// para a derivação adaptativa. Mantidos como wrappers por compatibilidade dos
-// chamadores e logs existentes.
-func (c StreamConfig) H264GOPFrames() int {
-	return c.Tuning().GOPFrames
-}
-
-func (c StreamConfig) H264VBVBufferKbps() int {
-	return c.Tuning().VBVBufferKb
-}
-
 // Normalize preenche campos inválidos com o perfil padrão 1080p60.
 func (c StreamConfig) Normalize() StreamConfig {
 	d := Default()
@@ -120,26 +98,42 @@ func (c StreamConfig) Normalize() StreamConfig {
 	if c.Bitrate <= 0 {
 		c.Bitrate = d.Bitrate
 	}
+	c.Bitrate = clamp(c.Bitrate, MinBitrateKbps, MaxBitrateKbps)
 	switch strings.ToLower(strings.TrimSpace(c.Codec)) {
-	case "", "h264", CodecAuto:
-		// Detecção automática: o painel não expõe mais essa escolha.
-		c.Codec = DetectCodec()
 	case CodecH264X264, "libx264", "x264":
 		c.Codec = CodecH264X264
 	case CodecH264NVENC:
 		c.Codec = CodecH264NVENC
-	case CodecH264AMF:
-		c.Codec = CodecH264AMF
-	case CodecH264QSV:
-		c.Codec = CodecH264QSV
 	default:
+		// "auto", vazio, legado "h264" e também h264_amf/h264_qsv salvos por
+		// versões antigas: a captura só sabe montar NVENC e libx264, então
+		// qualquer outro valor vira detecção automática em vez de tela preta.
 		c.Codec = DetectCodec()
 	}
-	if c.Display < 0 {
-		c.Display = d.Display
-	}
+	c.Display = clamp(c.Display, 0, MaxDisplayIndex)
 	c.Latency = NormalizeLatency(c.Latency)
 	return c
+}
+
+const (
+	// MinBitrateKbps / MaxBitrateKbps limitam o bitrate vindo do painel. Abaixo
+	// de 1 Mbps até 720p vira mosaico; acima de 150 Mbps nenhum Wi-Fi doméstico
+	// sustenta (4K a 40 Mbps já satura o link, ver presets.go) e o valor só
+	// serve para derrubar o encoder com VBV gigante.
+	MinBitrateKbps = 1000
+	MaxBitrateKbps = 150000
+	// MaxDisplayIndex acompanha a sonda de monitores (capture.maxDisplayProbe).
+	MaxDisplayIndex = 7
+)
+
+func clamp(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 // Path retorna o caminho do arquivo de persistência da config.

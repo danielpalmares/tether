@@ -38,14 +38,6 @@ type TuningProfile struct {
 // Constantes de derivação. Documentadas aqui para que o ajuste fino seja
 // auditável num só ponto.
 const (
-	// gopSeconds: distância alvo entre keyframes. GOP longo => menos IDRs/seg =>
-	// menos picos de rajada. Em LAN com NACK/PLI ativos, uma perda em frame de
-	// referência é recuperada por retransmissão ou por PLI sob demanda; não
-	// precisamos de 1 IDR/seg "preventivo" como na config antiga. 3s é o
-	// equilíbrio: raro o bastante para suavizar, frequente o bastante para um
-	// recover rápido caso o PLI se perca.
-	gopSeconds = 3
-
 	// vbvMillisFloor / vbvMillisCeil: tamanho do VBV expresso em MILISSEGUNDOS de
 	// bitrate (bufsize = bitrate * ms / 1000). Esta é a mudança central vs. o
 	// divisor fixo. Um VBV em ms dá ao rate control uma janela temporal estável
@@ -61,12 +53,6 @@ const (
 	vbvMillisFloor = 30 // 1080p
 	vbvMillis2K    = 55
 	vbvMillis4K    = 75
-
-	// queueMillis: folga temporal da fila de vídeo. Curta de propósito (~65ms a
-	// 60fps ≈ 4 frames): só precisa absorver uma rajada breve do writer RTP sem
-	// virar acumulador de latência. Fila grande (250ms na tentativa anterior) NÃO
-	// ajudou — o log mostrou pico real de 2-4 frames; o excedente só somava lag.
-	queueMillis = 65
 
 	// O libx264 é o caminho de compatibilidade/teste: ele já paga custo de cópia
 	// GPU->CPU e encode CPU. Para não mascarar esse custo com mais atraso no
