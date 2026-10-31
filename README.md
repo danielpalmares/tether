@@ -34,10 +34,12 @@ HOST (Go, nativo)                          CLIENT (browser puro)
 ## Requisitos (host)
 
 - **Windows 10/11**
-- **GPU NVIDIA** para NVENC; AMD/Intel podem usar **H.264 Universal CPU (TESTE)**
-- **FFmpeg** no PATH, com suporte a `ddagrab` e `h264_nvenc` ou `libx264` (builds gyan.dev/BtbN têm)
+- **GPU NVIDIA** para NVENC; em AMD/Intel o host detecta sozinho e usa **libx264 (CPU)**
+- **FFmpeg** com `ddagrab` e `h264_nvenc` ou `libx264` (builds gyan.dev/BtbN têm). O host
+  procura no PATH, ao lado do executável e nas pastas do winget/launcher; `TETHER_FFMPEG`
+  aponta um binário específico.
 - **ViGEmBus** instalado: https://github.com/ViGEm/ViGEmBus/releases
-- **Go 1.22+** (para compilar)
+- **Go 1.24+** (para compilar; o `go.mod` baixa a toolchain corrigida automaticamente)
 - **Steam** instalado e logado
 
 ## Requisitos (client)
@@ -47,21 +49,36 @@ HOST (Go, nativo)                          CLIENT (browser puro)
 
 ## Build
 
-```bash
-# já vem com vendor/ — não precisa de internet
-go build -o tether-host.exe ./cmd/host
+```powershell
+# release: valida o cliente, roda vet + testes, gera VERSIONINFO e compila
+.\scripts\build.ps1
+
+# rápido (dev): vendor/ incluso, não precisa baixar módulos
+go build -mod=vendor -trimpath -o tether-host.exe ./cmd/host
+go test ./...
+node scripts/check-client.js   # o client.html precisa rodar no Chromium 76 da TV
 ```
 
-> O projeto usa `replace` no go.mod para resolver módulos via GitHub e inclui
-> `vendor/`, então o build é offline.
+> O `rsrc_windows_amd64.syso` versionado em `cmd/host` embute VERSIONINFO,
+> manifest e ícone em qualquer `go build`. Para regenerar:
+> `go-winres make --arch amd64 --in cmd/host/winres/winres.json` (dentro de `cmd/host`).
+
+## Segurança
+
+O host controla o PC (tela + teclado/mouse/gamepad). Origem e Host são
+validados contra páginas maliciosas e DNS rebinding, mas **não há pareamento**:
+qualquer aparelho na mesma rede pode abrir uma sessão. Use em redes confiáveis.
+Detalhes e o falso positivo do Windows Defender em [SECURITY.md](SECURITY.md).
 
 ## Uso
 
 1. No **PC host**, rode `tether-host.exe`. O painel abre no navegador
-   (`http://localhost:8787/host.html`). Ajuste resolução, FPS e bitrate, salve.
-   O terminal mostra o endereço LAN do client (ex.: `http://192.168.0.10:8787/client.html`).
-2. No **PC client**, abra esse endereço no navegador.
-3. Em **NET · 01**, digite o `IP:porta` do host e clique **vincular host**.
+   (`http://localhost:8787/host.html`). O terminal mostra o endereço LAN do
+   client (ex.: `http://192.168.0.10:8787/client.html`).
+2. No **client** (TV/celular/PC), abra esse endereço no navegador. O host é
+   encontrado e vinculado sozinho; se houver mais de um na rede, escolha na lista.
+3. Resolução e bitrate ficam no **painel de qualidade** do próprio client (com
+   teste de rede que sugere o preset). O encoder é detectado automaticamente.
 4. Conecte o controle Xbox e pressione um botão — o painel **HID · 02** mostra
    os inputs ao vivo.
 5. Clique **iniciar streaming**. O Big Picture abre no host e o vídeo aparece
@@ -82,6 +99,11 @@ go build -o tether-host.exe ./cmd/host
 > o **bitrate** no painel do host e/ou **limite o FPS do jogo** (ex.: 30), para
 > devolver folga à GPU.
 
+> ⚠️ **`tether-host.exe` sumiu.** Provável quarentena do Windows Defender
+> (falso positivo `Trojan:Win32/Bearfoos.A!ml`). Confirme com
+> `Get-MpThreatDetection` e veja [SECURITY.md](SECURITY.md#antivírus-falso-positivo).
+> O `launch.ps1` detecta e explica isso sozinho.
+
 ## Estado do MVP
 
 | Componente | Status |
@@ -95,32 +117,40 @@ go build -o tether-host.exe ./cmd/host
 | Injeção Xbox 360 virtual | ✅ Windows sem cgo quando `ViGEmClient.dll` está disponível |
 | Teclado/mouse | ✅ fallback Windows sem cgo via SendInput |
 | Áudio | ✅ Opus/WebRTC via WASAPI loopback; DirectShow como fallback |
-| Descoberta mDNS | ❌ v2 (hoje: IP manual) |
+| Descoberta de hosts | ✅ varredura da sub-rede `/24` (mDNS no roadmap) |
 
 ## Estrutura
 
 ```
-cmd/host/main.go            entry point + embed das páginas web
-cmd/host/web/               host.html, client.html, style.css (servidas embarcadas)
-internal/config/            struct de configuração de streaming
-internal/capture/           wrapper FFmpeg (ddagrab + h264_nvenc/libx264)
-internal/webrtc/            sessão Pion: track de vídeo + data channel de input
-internal/signaling/         servidor HTTP + WebSocket de signaling
-internal/input/             GamepadState + injetor ViGEm/SendInput (win) / noop
-internal/audio/             captura WASAPI/DirectShow -> Opus/RTP -> WebRTC
-internal/steam/             dispara steam://open/bigpicture
+cmd/host/                   entry point, servidor HTTP, headers de cache, embed do web/
+cmd/host/web/               client.html (TV/celular), host.html, PWA
+cmd/host/winres/            VERSIONINFO, manifest e ícone do .exe (go-winres)
+internal/config/            StreamConfig, presets, perfis de latência, Tuning(), detecção de encoder
+internal/capture/           comando FFmpeg (ddagrab → NVENC/libx264), sonda de monitores
+internal/ffmpeg/            localiza o binário do FFmpeg
+internal/webrtc/            sessão Pion: mídia, pump de vídeo/áudio, input, parser H.264
+internal/signaling/         rotas HTTP, WebSocket de signaling, Guard (Origin/Host)
+internal/input/             injetor ViGEm (Xbox 360 virtual) / SendInput / noop
+internal/audio/             WASAPI loopback (DirectShow fallback) → Opus/RTP
+internal/netutil/           IP da LAN (ignora VPN/adaptadores virtuais)
+internal/platform/          abre URLs (ShellExecute)
+internal/gpu/               diagnóstico via nvidia-smi
+internal/steam/             steam://open/bigpicture
+scripts/                    build de release e validação do cliente
 ```
 
 ## Notas técnicas
 
-- **Annex-B → WebRTC:** o FFmpeg emite H.264 Annex-B; o `h264reader` do Pion
-  fatia em NAL units enviadas como samples. GOP de 3s e `-bf 0` (sem B-frames)
-  para minimizar latência.
+- **Annex-B → WebRTC:** o FFmpeg emite H.264 Annex-B; o host agrupa as NAL units
+  em access units (um sample por frame, usando o AUD como fronteira). GOP de 2s
+  (perfil equilibrado), Baseline e `-bf 0` (sem B-frames) para minimizar latência.
 - **Input não-confiável:** o data channel usa `ordered:false, maxRetransmits:0`
   (UDP-like) — perder um pacote de input é melhor que esperar retransmissão.
 - **Input:** no build padrão (`CGO_ENABLED=0`), o host procura
-  `ViGEmClient.dll` ao lado do executável, em `bin/`, em
-  `internal/input/vigem/bin/`, ou no caminho definido por `TETHER_VIGEM_DLL`.
+  `ViGEmClient.dll` ao lado do executável, em `bin/` e
+  `internal/input/vigem/bin/` relativos ao executável, em
+  `%LOCALAPPDATA%\Tether\bin`, ou no caminho definido por `TETHER_VIGEM_DLL`
+  (nunca no diretório corrente).
   Com a DLL presente, o gamepad do client vira um Xbox 360 virtual real via
   ViGEmBus. Sem a DLL, o host cai para SendInput e registra isso no log; esse
   fallback só serve para navegação/teclado, não para jogos que exigem XInput.

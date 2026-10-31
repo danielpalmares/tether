@@ -22,14 +22,30 @@
 ### Componentes (Go)
 | Pacote | Papel |
 |---|---|
-| `cmd/host` | entrypoint, servidor HTTP, embed dos assets web, headers de cache/PWA |
-| `internal/config` | `StreamConfig` + **`Tuning()`** (algoritmo adaptativo de encoder) |
-| `internal/capture` | FFmpeg ddagrab→NVENC/libx264; consome `TuningProfile` |
-| `internal/webrtc` | `Session`, negociação SDP, `pumpVideo`/`pumpAudio`, pacer anti-jitter |
-| `internal/audio` | captura WASAPI, re-pacing RTP de Opus |
-| `internal/input` | injeção SendInput / ViGEm (gamepad virtual) |
-| `internal/signaling` | WebSocket de offer/answer, GET/POST de config |
-| `internal/steam` | abre Big Picture ao conectar |
+| `cmd/host` | entrypoint, `http.Server` com timeouts, desligamento limpo, headers de cache/segurança (`static.go`), embed do `web/` |
+| `internal/signaling` | rotas (`Routes`), **`Guard`** (Origin/Host/CORS), WebSocket de offer/answer, config, painel (opções, stats, teste de banda) |
+| `internal/config` | `StreamConfig` (normalização e limites), presets, perfis de latência, **`Tuning()`**, detecção de encoder por encode de teste |
+| `internal/capture` | comando FFmpeg ddagrab→NVENC/libx264 (D3D11 direto, fallback CPU), sonda de monitores |
+| `internal/ffmpeg` | resolve o binário (`TETHER_FFMPEG`, PATH, pasta do exe, winget, launcher) |
+| `internal/webrtc` | `session.go` (ciclo de vida), `media.go` (codecs/SDP), `video_pump.go` (supervisor, pacer, gate de keyframe), `audio_pump.go`, `input_channel.go`, `h264.go` |
+| `internal/audio` | WASAPI loopback → PCM → FFmpeg Opus/RTP local; DirectShow como fallback |
+| `internal/input` | ViGEm (Xbox 360 virtual, DLL carregada por caminho absoluto) / SendInput |
+| `internal/netutil` | IP da LAN, ignorando VPN e adaptadores virtuais |
+| `internal/platform` | abre URLs/protocolos via `ShellExecute` |
+| `internal/gpu` | diagnóstico núcleo vs encoder via `nvidia-smi` |
+| `internal/steam` | abre o Big Picture ao conectar |
+
+### Fluxo de uma sessão
+1. O client abre `ws://host:8787/ws` (o Guard valida Origin/Host) e envia a offer SDP.
+2. `signaling.handleOffer` fecha a sessão anterior, cria o injetor e chama `webrtc.NewSession`.
+3. `NewSession` monta a API do Pion com **um único codec H.264**, adiciona as tracks
+   (`tether-video`/`tether-audio` em streams separados) e **pré-aquece a captura**.
+4. `HandleOffer` responde com a answer completa (non-trickle, ICE com teto de 10s).
+5. Ao conectar: Big Picture abre e, se a offer tinha `m=audio`, o áudio sobe.
+6. `superviseVideo` mantém o FFmpeg vivo (reinicia com backoff se o ddagrab morrer,
+   inclusive quando o pré-aquecimento falhou).
+7. `Close` é idempotente: para captura e áudio (Kill + Wait), fecha o PeerConnection
+   e solta o controle virtual uma única vez.
 
 ### Client (`cmd/host/web/`)
 - `client.html` — app do jogador (TV/celular): descoberta, controle, streaming, PWA.
@@ -46,14 +62,15 @@ Fonte única de verdade: `StreamConfig.Tuning() TuningProfile`.
 
 | Parâmetro | Regra | Porquê |
 |---|---|---|
-| **GOP** | `3s × fps` | GOP longo amortiza a frequência dos picos de IDR. Recupera perda via NACK/PLI. |
-| **VBV** | ms de bitrate: 1080p=30, 2K=55, 4K=75 | janela temporal p/ o rate control achatar o IDR em vez de despejá-lo em lote. Frame maior → janela maior. |
-| **surfaces** | por megapixels: 3 / 4 / 6 | fila interna do NVENC; 2 fixo estrangulava bitrate alto → rajada de saída. |
+| **GOP** | `GOPSeconds` do perfil de latência (2s) × fps | o keyframe é o único ponto de entrada: o GOP limita a tela preta ao conectar/recuperar. Com VBR o IDR deixou de ser um pico caro. |
+| **Rate control** | VBR com `-maxrate == -b:v` | CBR enchia 89% da banda com NAL de filler (tipo 12). |
+| **VBV** | ms de bitrate: 1080p=30, 2K=55, 4K=75 (x264: 20) | janela temporal p/ o rate control achatar o IDR em vez de despejá-lo em lote. Frame maior → janela maior. |
+| **surfaces** | por megapixels: 8 / 10 / 12 | buffers de trabalho do NVENC (sem reordenação com `-bf 0 -delay 0`); 3 surfaces deixavam 13% dos frames fora da cadência, 8 → 10%. |
 | **spatial-aq / temporal-aq** | ligados | redistribui bits dentro e entre frames → achata picos de tamanho. |
-| **FrameQueueDepth** | `65ms × fps / 1000` (~3 a 60fps) | fila curta, absorve rajada breve do writer sem acumular latência. |
-| **PacerMaxHold** | `frameDur × 50%/75%/100%` (1080p/2K/4K) | teto de espera do pacer; frame grande chega mais irregular, precisa de mais folga. |
+| **FrameQueueDepth** | `QueueMillis` do perfil (ultra 35 / equilibrado 40 / suave 50 ms) × fps, piso 2 | fila curta: cada frame parado custa ~16,7ms de lag. |
+| **PacerMaxHold** | `PacerHoldPercent` do perfil (0/50/100%) × escala da resolução (1080p ×1, 2K ×1,5, 4K ×2) | teto de espera do pacer; frame grande chega mais irregular. O perfil ultra fica sempre em 0. |
 
-### Pacer de vídeo (`internal/webrtc/session.go`, `writeVideoFrames`)
+### Pacer de vídeo (`internal/webrtc/video_pump.go`, `writeVideoFrames`)
 - **Regra de ouro:** o pacer só **apara frames adiantados** (até `PacerMaxHold`).
   NUNCA impõe cadência fixa.
 - Frame atrasado ou em rajada (`backlog>0`) → envia imediato e realinha o relógio.
@@ -118,6 +135,9 @@ Documentadas em detalhe na memória do agente; resumo:
 | P2 | **Stats mostram 1080p em 4K** | o HUD exibe `inbound-rtp.frameWidth/Height` (real). Indica que a **TV decodifica/escala em 1080p** de fato, não bug do client. Confirmar capacidade de decode 4K do firmware. |
 | P3 | `writeMax` pico isolado ~610ms em 4K | raro; provável renegociação/reattach de stream. |
 | P4 | 4K 50Mbps trava | config extrema; aceito como limite atual. |
+| P5 | **Sem pareamento** | qualquer aparelho na mesma LAN pode abrir sessão (páginas web e DNS rebinding já são bloqueados). Ver `SECURITY.md`. |
+| P6 | **Falso positivo do Defender** | `Trojan:Win32/Bearfoos.A!ml`; mitigado com VERSIONINFO/ShellExecute; resolver de vez com assinatura de código. |
+| P7 | **Sem fallback x264 em runtime** | se o NVENC passou no teste de boot mas falhar ao iniciar a captura (sessões NVENC esgotadas), o supervisor tenta de novo com NVENC, não com libx264. |
 
 ---
 
@@ -161,28 +181,40 @@ O que ele faz:
   do usuário. (precisa de 7-Zip; instala via winget se faltar).
 - **ViGEmBus**: se o driver não estiver presente, roda `libs/ViGEmBus_*.exe`
   com elevação UAC (gamepad virtual). Sem ele, o vídeo funciona; só o gamepad fica off.
-- **GPU**: NVENC segue como padrão; sem NVIDIA, selecione
-  **H.264 · Universal CPU (TESTE)** no painel.
-- **Binário**: usa `tether-host.exe` se existir; senão compila (precisa de Go).
+- **GPU**: só aviso. O encoder é detectado no boot por um encode de teste
+  (NVENC se funcionar, senão libx264).
+- **Binário**: usa `tether-host.exe` se existir; senão compila (precisa de Go). Se o
+  exe sumiu por quarentena do Defender, o launcher avisa e mostra como liberar.
 - Flags: `-SkipChecks` (pula validação), `-Reinstall` (força reinstalar FFmpeg).
+- Arquivo em UTF-8 **com BOM**: sem ele o Windows PowerShell 5.1 lê como ANSI e o
+  travessão vira aspas, quebrando o parse.
 
-> Distribuição: compilar o `tether-host.exe` uma vez e empacotar junto de
-> `launch.ps1` + `libs/` (ViGEmBus). O usuário final só roda o launcher.
+> Distribuição: `scripts/build.ps1` e empacotar o exe junto de `launch.ps1` +
+> `libs/` (ViGEmBus) + `ViGEmClient.dll`. O usuário final só roda o launcher.
 
 ### Build manual (dev)
 ```powershell
-go build -o tether-host.exe ./cmd/host   # compila o host
+.\scripts\build.ps1                      # release: check do cliente, vet, testes, VERSIONINFO, -trimpath
+go build -mod=vendor -trimpath -o tether-host.exe ./cmd/host
 ./tether-host.exe                        # sobe na porta 8787, abre o painel
-go test ./...                            # testes (config + webrtc)
+go test ./...                            # testes unitários
+node scripts/check-client.js             # client.html compatível com o Chromium 76 da TV
 ```
 
 - Painel host: `http://localhost:8787/host.html`
 - Client LAN: `http://<IP-do-host>:8787/client.html`
-- Variáveis: `TETHER_VIDEO_NACK=0` desliga NACK; `TETHER_FFMPEG_PIPELINE=cpu|d3d11`.
-- Codec no painel host: **H.264 · NVENC** ou **H.264 · Universal CPU (TESTE)**.
 
-### Instalar o PWA no client
-- Automático: navegadores que suportam disparam o prompt; o client também tem um
-  **botão "instalar app na tela inicial"** (painel 01) para quando o navegador
-  não avisa.
-- iOS/Safari: o botão mostra a instrução manual (Compartilhar ▸ Adicionar à Tela de Início).
+### Variáveis de ambiente
+| Variável | Efeito |
+|---|---|
+| `TETHER_FFMPEG` | caminho do binário do FFmpeg |
+| `TETHER_CODEC` | força o encoder: `nvenc` ou `x264` (pula a detecção) |
+| `TETHER_FFMPEG_PIPELINE` | `d3d11` (só direto), `cpu` (só hwdownload), `auto` (padrão: direto com fallback) |
+| `TETHER_VIDEO_NACK` | `0` desliga NACK/PLI do vídeo |
+| `TETHER_AUDIO_BACKEND` | `dshow` força DirectShow no lugar do WASAPI |
+| `TETHER_AUDIO_DEVICE` | nome do dispositivo DirectShow |
+| `TETHER_VIGEM_DLL` / `TETHER_VIGEM_DIR` | localização do `ViGEmClient.dll` |
+
+### PWA no client
+O botão de instalar foi removido: Chrome/Edge/Tizen só instalam PWA via HTTPS.
+O manifest e o service worker continuam no lugar para quando o host servir HTTPS.

@@ -50,13 +50,15 @@ O instalador espera, em cada release do GitHub, **um destes**:
 
 ### Passos para empacotar e publicar
 ```powershell
-# 1. compila o host (Windows, com input de gamepad se o SDK ViGEm estiver presente)
-go build -o tether-host.exe ./cmd/host
+# 1. build de release: valida o cliente, roda vet + testes, gera VERSIONINFO
+#    com a versão do git e compila com -trimpath (sem -s -w: ver SECURITY.md)
+.\scripts\build.ps1 -Version 1.2.0
 
-# 2. monta o pacote de distribuição
+# 2. monta o pacote de distribuição (ViGEmClient.dll vai ao lado do exe; o host
+#    só a carrega por caminho absoluto, a partir da pasta do executável)
 $pkg = "dist\tether-host-windows"
 New-Item -ItemType Directory -Force $pkg | Out-Null
-Copy-Item tether-host.exe, launch.ps1 $pkg
+Copy-Item tether-host.exe, launch.ps1, ViGEmClient.dll $pkg
 Copy-Item -Recurse libs $pkg
 Compress-Archive -Path "$pkg\*" -DestinationPath "dist\tether-host-windows.zip" -Force
 
