@@ -50,8 +50,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'testes falharam' }
   }
 
-  $winres = Get-Command go-winres -ErrorAction SilentlyContinue
-  if (-not $winres) { $winres = Get-Command (Join-Path (go env GOPATH) 'bin\go-winres.exe') -ErrorAction SilentlyContinue }
+  # Só regenera o .syso numa release (-Version explícito): em builds de dev o
+  # recurso versionado basta, e regenerar a cada build sujaria o git.
+  $winres = $null
+  if ($PSBoundParameters.ContainsKey('Version')) {
+    $winres = Get-Command go-winres -ErrorAction SilentlyContinue
+    if (-not $winres) { $winres = Get-Command (Join-Path (go env GOPATH) 'bin\go-winres.exe') -ErrorAction SilentlyContinue }
+    if (-not $winres) { Write-Warning 'go-winres ausente: usando o rsrc_windows_amd64.syso versionado (go install github.com/tc-hib/go-winres@latest)' }
+  }
   if ($winres) {
     Write-Host "[*] recursos do Windows (versão $numeric)"
     Push-Location cmd/host
@@ -59,8 +65,6 @@ try {
       & $winres.Source make --arch amd64 --in winres/winres.json --product-version $numeric --file-version $numeric
       if ($LASTEXITCODE -ne 0) { throw 'go-winres falhou' }
     } finally { Pop-Location }
-  } else {
-    Write-Warning 'go-winres ausente: usando o rsrc_windows_amd64.syso versionado (go install github.com/tc-hib/go-winres@latest)'
   }
 
   Write-Host "[*] compilando $Output"
