@@ -32,9 +32,6 @@ func TestCapturerStopClosesActiveStream(t *testing.T) {
 	if c.stream != nil {
 		t.Fatalf("capturer should clear active stream")
 	}
-	if c.cmd != nil {
-		t.Fatalf("capturer should clear active command")
-	}
 	if _, _, err := conn.ReadFromUDP(make([]byte, 1)); err == nil {
 		t.Fatalf("UDP conn should be closed")
 	}

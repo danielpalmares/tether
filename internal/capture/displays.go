@@ -3,10 +3,11 @@ package capture
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
+
+	"tether/internal/ffmpeg"
 )
 
 // Display descreve um monitor que o pipeline de captura consegue usar.
@@ -112,7 +113,7 @@ func probeDisplay(idx int) (int, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), displayProbeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "ffmpeg",
+	cmd := ffmpeg.Command(ctx,
 		"-hide_banner",
 		"-f", "lavfi",
 		"-i", fmt.Sprintf("ddagrab=output_idx=%d:framerate=30:dup_frames=1", idx),

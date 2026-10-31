@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"tether/internal/ffmpeg"
 	"tether/internal/process"
 )
 
@@ -18,7 +19,6 @@ const RTPPayloadType = 111
 
 type Capturer struct {
 	mu     sync.Mutex
-	cmd    *exec.Cmd
 	cancel context.CancelFunc
 	stream *RTPStream
 }
@@ -61,7 +61,7 @@ func (c *Capturer) startWASAPI(ctx context.Context) (*RTPStream, error) {
 	}
 
 	port := conn.LocalAddr().(*net.UDPAddr).Port
-	cmd := exec.CommandContext(ctx, "ffmpeg", ffmpegPCMArgs(loopback.Format(), port)...)
+	cmd := ffmpeg.Command(ctx, ffmpegPCMArgs(loopback.Format(), port)...)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -95,15 +95,12 @@ func (c *Capturer) startWASAPI(ctx context.Context) (*RTPStream, error) {
 	}
 
 	c.mu.Lock()
-	c.cmd = cmd
 	c.stream = &RTPStream{
 		conn:  conn,
 		first: first,
 		stop: func() {
 			_ = loopback.Close()
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
+			killAndReap(cmd)
 			_ = conn.Close()
 		},
 	}
@@ -125,7 +122,7 @@ func (c *Capturer) startDirectShow(ctx context.Context) (*RTPStream, error) {
 	}
 
 	port := conn.LocalAddr().(*net.UDPAddr).Port
-	cmd := exec.CommandContext(ctx, "ffmpeg", ffmpegArgs(device, port)...)
+	cmd := ffmpeg.Command(ctx, ffmpegArgs(device, port)...)
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
 		_ = conn.Close()
@@ -144,14 +141,11 @@ func (c *Capturer) startDirectShow(ctx context.Context) (*RTPStream, error) {
 	}
 
 	c.mu.Lock()
-	c.cmd = cmd
 	c.stream = &RTPStream{
 		conn:  conn,
 		first: first,
 		stop: func() {
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
-			}
+			killAndReap(cmd)
 			_ = conn.Close()
 		},
 	}
@@ -161,13 +155,13 @@ func (c *Capturer) startDirectShow(ctx context.Context) (*RTPStream, error) {
 	return stream, nil
 }
 
+// Stop encerra a captura. O processo FFmpeg é morto e recolhido pelo Close do
+// stream, que é idempotente — pumpAudio também o chama ao terminar.
 func (c *Capturer) Stop() {
 	c.mu.Lock()
 	cancel := c.cancel
-	cmd := c.cmd
 	stream := c.stream
 	c.stream = nil
-	c.cmd = nil
 	c.mu.Unlock()
 
 	if cancel != nil {
@@ -176,9 +170,16 @@ func (c *Capturer) Stop() {
 	if stream != nil {
 		_ = stream.Close()
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
+}
+
+// killAndReap mata o FFmpeg e espera o processo sair, liberando o handle e o
+// pipe. Sem o Wait cada sessão de áudio vazava um processo zumbi.
+func killAndReap(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
 	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
 }
 
 func (s *RTPStream) ReadPacket() ([]byte, error) {
@@ -298,7 +299,7 @@ func audioDevice(ctx context.Context) (string, error) {
 }
 
 func listDShowAudioDevices(ctx context.Context) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy")
+	cmd := ffmpeg.Command(ctx, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy")
 	out, _ := cmd.CombinedOutput()
 
 	re := regexp.MustCompile(`"([^"]+)" \(audio\)`)

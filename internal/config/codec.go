@@ -2,10 +2,11 @@ package config
 
 import (
 	"context"
-	"os/exec"
 	"strings"
 	"sync"
 	"time"
+
+	"tether/internal/ffmpeg"
 )
 
 // DetectCodec escolhe o encoder H.264 sozinho, testando o que o FFmpeg desta
@@ -54,7 +55,7 @@ func availableEncoders() map[string]bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-encoders").Output()
+	out, err := ffmpeg.Command(ctx, "-hide_banner", "-encoders").Output()
 	if err != nil {
 		return nil
 	}

@@ -8,18 +8,24 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"tether/internal/config"
+	"tether/internal/ffmpeg"
 	"tether/internal/process"
 )
 
 // Capturer encapsula um processo FFmpeg que captura a tela via DXGI (ddagrab)
 // e codifica em H.264, emitindo um Annex-B stream no stdout.
+//
+// Cada Capturer roda um único FFmpeg: o supervisor de captura cria outro
+// Capturer quando precisa reiniciar.
 type Capturer struct {
-	cfg    config.StreamConfig
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
+	cfg      config.StreamConfig
+	cmd      *exec.Cmd
+	cancel   context.CancelFunc
+	stopOnce sync.Once
 }
 
 func New(cfg config.StreamConfig) *Capturer {
@@ -63,7 +69,7 @@ func (c *Capturer) Start(ctx context.Context) (io.ReadCloser, error) {
 		}
 	}
 
-	return nil, fmt.Errorf("iniciar ffmpeg (instalado e no PATH?): nenhum pipeline produziu vídeo: %w", lastErr)
+	return nil, fmt.Errorf("iniciar ffmpeg (%s): nenhum pipeline produziu vídeo: %w", ffmpeg.Path(), lastErr)
 }
 
 type pipelineMode string
@@ -155,7 +161,7 @@ func logEncodingTuning(cfg config.StreamConfig) {
 
 func (c *Capturer) startFFmpeg(ctx context.Context, mode pipelineMode) (*bufio.Reader, *exec.Cmd, error) {
 	args := c.ffmpegArgs(mode)
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd := ffmpeg.Command(ctx, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, nil, fmt.Errorf("stdout pipe: %w", err)
@@ -357,14 +363,22 @@ func boolFlag(b bool) string {
 	return "0"
 }
 
-// Stop encerra o FFmpeg.
+// Stop encerra o FFmpeg e recolhe o processo. Idempotente: o leitor do stream
+// (procReader.Close) e a sessão podem chamar ao mesmo tempo.
+//
+// O Wait não é opcional: sem ele o handle do processo e as goroutines de cópia
+// do exec.Cmd vazam a cada reinício de captura (troca de config, jogo em tela
+// cheia), e uma sessão longa acumula dezenas deles.
 func (c *Capturer) Stop() {
-	if c.cancel != nil {
-		c.cancel()
-	}
-	if c.cmd != nil && c.cmd.Process != nil {
-		_ = c.cmd.Process.Kill()
-	}
+	c.stopOnce.Do(func() {
+		if c.cancel != nil {
+			c.cancel()
+		}
+		if c.cmd != nil && c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+			_ = c.cmd.Wait()
+		}
+	})
 }
 
 type procReader struct {
